@@ -1,11 +1,10 @@
-"""Train + test frozen-CLIP emotion classifier trên EMOTIC (tương đương cell 12-15 của notebooks/clip-v3.ipynb).
+"""Train + test frozen-CLIP emotion classifier trên EMOTIC (logic nằm ở emotic/train.py).
 
 Ví dụ (chạy từ thư mục gốc repo):
     python scripts/train.py
     python scripts/train.py --fusion_case image_text_graph --epochs 20
 """
 import argparse
-import json
 import os
 import sys
 
@@ -13,18 +12,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-import emotic  # noqa: F401  (đặt DGLBACKEND trước khi import dgl)
-
-import clip
-import torch
-
-from emotic.config import DEFAULT_CONFIG, EMOTIC_CATEGORIES
-from emotic.data import build_loader, load_data
-from emotic.engine import evaluate_with_outputs, run_epoch
-from emotic.losses import DiscreteLoss
-from emotic.metrics import compute_class_ap
-from emotic.models import FrozenClipGraphEmotionClassifier, infer_clip_embed_dim
-from emotic.utils import save_checkpoint, seed_everything
+from emotic.config import DEFAULT_CONFIG  # noqa: E402
+from emotic.train import train_and_evaluate  # noqa: E402
 
 
 def parse_config():
@@ -35,103 +24,8 @@ def parse_config():
 
 
 def main():
-    config = parse_config()
-
-    seed_everything(config["seed"])
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
-
-    print(f"Loading CLIP: {config['clip_model']}")
-    clip_model, preprocess = clip.load(config["clip_model"], device=device, jit=False)
-    clip_model.eval()
-    for parameter in clip_model.parameters():
-        parameter.requires_grad = False
-
-    print("Loading data and graphs...")
-    train_data, val_data, test_data = load_data(config["data_root"], config["text_root"], config["graph_root"])
-    print("Train:", train_data.context.shape, train_data.body.shape, train_data.labels.shape, len(train_data.texts), len(train_data.graphs))
-    print("Val:  ", val_data.context.shape, val_data.body.shape, val_data.labels.shape, len(val_data.texts), len(val_data.graphs))
-    print("Test: ", test_data.context.shape, test_data.body.shape, test_data.labels.shape, len(test_data.texts), len(test_data.graphs))
-    print("Graph ndata keys:", list(train_data.graphs[0].ndata.keys()))
-
-    train_loader = build_loader(train_data, preprocess, config["batch_size"], True, config["num_workers"])
-    val_loader = build_loader(val_data, preprocess, config["batch_size"], False, config["num_workers"])
-    test_loader = build_loader(test_data, preprocess, config["batch_size"], False, config["num_workers"])
-
-    embed_dim = infer_clip_embed_dim(clip_model, device)
-    model = FrozenClipGraphEmotionClassifier(
-        clip_model,
-        embed_dim=embed_dim,
-        graph_in_dim=config["graph_in_dim"],
-        graph_hidden_dim=config["graph_hidden_dim"],
-        graph_num_layers=config["graph_num_layers"],
-        graph_dropout=config["graph_dropout"],
-        fusion_case=config["fusion_case"],
-        num_labels=26,
-    ).to(device)
-    criterion = DiscreteLoss(weight_type=config["loss_weight_type"], device=device)
-    optimizer = torch.optim.AdamW(
-        [parameter for parameter in model.parameters() if parameter.requires_grad],
-        lr=config["lr"],
-        weight_decay=config["weight_decay"],
-    )
-
-    print(f"CLIP embedding dim: {embed_dim}")
-    print(f"Trainable parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
-
-    # ---- Train ----
-    os.makedirs(config["output_dir"], exist_ok=True)
-    best_val_map = -1.0
-    fusion_case_name = config["fusion_case"]
-    best_path = os.path.join(config["output_dir"], f"best_{fusion_case_name}.pt")
-    last_path = os.path.join(config["output_dir"], f"last_{fusion_case_name}.pt")
-    history = []
-
-    for epoch in range(1, config["epochs"] + 1):
-        train_loss, train_map = run_epoch(model, train_loader, criterion, device, optimizer)
-        val_loss, val_map = run_epoch(model, val_loader, criterion, device)
-
-        row = {
-            "epoch": epoch,
-            "train_loss": train_loss,
-            "train_mAP": train_map,
-            "val_loss": val_loss,
-            "val_mAP": val_map,
-        }
-        history.append(row)
-        with open(os.path.join(config["output_dir"], f"history_{fusion_case_name}.json"), "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2)
-
-        print(
-            f"Epoch {epoch:03d}/{config['epochs']} | "
-            f"train_loss={train_loss:.6f} train_mAP={train_map:.5f} | "
-            f"val_loss={val_loss:.6f} val_mAP={val_map:.5f}"
-        )
-
-        save_checkpoint(last_path, model, optimizer, epoch, val_map, config)
-        if val_map > best_val_map:
-            best_val_map = val_map
-            save_checkpoint(best_path, model, optimizer, epoch, val_map, config)
-            print(f"Saved best checkpoint: {best_path} (val_mAP={best_val_map:.5f})")
-
-    # ---- Test với checkpoint val tốt nhất ----
-    print(f"Loading best checkpoint for test evaluation: {best_path}")
-    checkpoint = torch.load(best_path, map_location=device, weights_only=True)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=False)
-
-    test_loss, test_map, test_preds, test_labels = evaluate_with_outputs(model, test_loader, criterion, device)
-    class_ap_df = compute_class_ap(test_preds, test_labels, label_names=EMOTIC_CATEGORIES)
-
-    class_ap_path = os.path.join(config["output_dir"], f"test_class_ap_{fusion_case_name}.csv")
-    metrics_path = os.path.join(config["output_dir"], f"test_metrics_{fusion_case_name}.json")
-    class_ap_df.to_csv(class_ap_path, index=False)
-
-    with open(metrics_path, "w", encoding="utf-8") as f:
-        json.dump({"test_loss": test_loss, "test_mAP": test_map}, f, indent=2)
-
-    print(f"Test | loss={test_loss:.6f} mAP={test_map:.5f}")
-    print(f"Saved class AP: {class_ap_path}")
-    print(class_ap_df.to_string(index=False))
+    results = train_and_evaluate(parse_config())
+    print(results["class_ap"].to_string(index=False))
 
 
 if __name__ == "__main__":
