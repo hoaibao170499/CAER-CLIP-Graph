@@ -1,7 +1,6 @@
 import torch
 import torch.nn as nn
 
-
 class DiscreteLoss(nn.Module):
     """Class to measure loss between categorical emotion predictions and labels."""
 
