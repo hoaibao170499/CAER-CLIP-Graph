@@ -1,10 +1,16 @@
-from typing import Dict
+from typing import Dict, List
 
 import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score
 
-from .config import EMOTIC_CATEGORIES
+# Thứ tự 26 nhãn của EMOTIC — cột thứ i trong {split}_cat.npy. Không được đổi thứ tự.
+EMOTIC_CATEGORIES: List[str] = [
+    "Affection", "Anger", "Annoyance", "Anticipation", "Aversion", "Confidence",
+    "Disapproval", "Disconnection", "Disquietment", "Doubt/Confusion", "Embarrassment",
+    "Engagement", "Esteem", "Excitement", "Fatigue", "Fear", "Happiness", "Pain",
+    "Peace", "Pleasure", "Sadness", "Sensitivity", "Suffering", "Surprise", "Sympathy", "Yearning",
+]
 
 
 def test_scikit_ap(cat_preds: np.ndarray, cat_labels: np.ndarray, ind2cat: Dict[int, str]) -> float:

@@ -18,15 +18,21 @@ Repo **CAER-CLIP-Graph** (https://github.com/hoaibao170499/CAER-CLIP-Graph) dự
 | Đường dẫn | Vai trò |
 |---|---|
 | `clip/` | Code gốc của OpenAI. **Không sửa**; nếu bắt buộc phải sửa thì ghi rõ lý do. |
-| `emotic/` | Code EMOTIC: `config.py` (đường dẫn Kaggle, `DEFAULT_CONFIG`, `EMOTIC_CATEGORIES`), `data.py`, `model.py`, `losses.py`, `metrics.py`, `train.py` (`train_and_evaluate(overrides)`). |
+| `emotic/` | Code EMOTIC: `data.py`, `model.py`, `losses.py`, `metrics.py` (kèm `EMOTIC_CATEGORIES`), `train.py` (`train_and_evaluate(config)`, `check_config`, `REQUIRED_KEYS`). Không có file config: config nằm trong notebook. |
 | `caers/` | Code CAER-S: `__init__.py` (`CAERS_CATEGORIES`), `losses.py` (`CAERSLoss`), `metrics.py` (`compute_metrics`, `compute_class_report`, `compute_confusion_matrix`). **Chưa có** dataset, model và vòng train. |
-| `notebooks/kaggle_emotic.ipynb` | Notebook chạy chính cho EMOTIC: cài môi trường → `pip install` repo → kiểm tra GPU/dữ liệu → `train_and_evaluate(CONFIG_OVERRIDES)` → tóm tắt. |
+| `notebooks/kaggle_emotic.ipynb` | Notebook chạy chính cho EMOTIC: cài môi trường → `pip install` repo → kiểm tra GPU/dữ liệu → `train_and_evaluate(CONFIG)` → tóm tắt. |
 | `notebooks/test_connection.ipynb` | Kiểm tra kết nối Kaggle Jupyter Server và GPU. |
 | `notebooks/clip-v3.ipynb`, `emotic_frozen_clip_multilabel_kaggle.ipynb`, `clip-openai.ipynb` | Notebook cũ, giữ để đối chiếu output (logic của `clip-v3` đã chuyển vào `emotic/`; `clip-openai` là baseline frozen CLIP + Linear). Không phát triển tiếp ở đây. |
 | `setup.py`, `MANIFEST.in` | **Bắt buộc** cho `pip install git+...`. `find_packages()` tự lấy `clip`, `emotic`, `caers`; `MANIFEST.in` đóng gói file vocab BPE của CLIP. |
 | `LICENSE` | MIT của OpenAI. Bắt buộc giữ. |
 
-Nguyên tắc: **notebook mỏng, code nằm trong package**. Logic mới (model, loss, metric, dữ liệu) viết vào `emotic/` hoặc `caers/`. Notebook chỉ cài đặt, khai báo `CONFIG_OVERRIDES` và gọi hàm.
+Nguyên tắc: **notebook mỏng, code nằm trong package**. Logic mới (model, loss, metric, dữ liệu) viết vào `emotic/` hoặc `caers/`. Notebook chỉ cài đặt, khai báo `CONFIG` và gọi hàm.
+
+**Config EMOTIC (người dùng muốn config nằm hết trong notebook, không dùng file config.py):**
+- Thí nghiệm mới: chỉ sửa cell 4 của `kaggle_emotic.ipynb`, gồm `EXPERIMENT_NAME` + dict `CONFIG` **đầy đủ** 17 khóa, có comment giá trị hợp lệ.
+- `train_and_evaluate(CONFIG)` gọi `check_config` trước khi load CLIP/dữ liệu: báo lỗi khi thiếu khóa, có khóa lạ (gợi ý tên gần đúng) hoặc `fusion_case`/`loss_weight_type` sai.
+- Thêm khóa mới: thêm vào `REQUIRED_KEYS` (và `VALID_VALUES` nếu có tập giá trị) trong `emotic/train.py` **và** vào `CONFIG` ở cell 4.
+- `train_and_evaluate` ghi `config.json` vào `output_dir`.
 
 ## Quy trình chạy (VS Code ↔ GitHub ↔ Kaggle)
 

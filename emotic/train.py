@@ -1,24 +1,53 @@
 """Train → chọn checkpoint theo val mAP → test (tương đương cell 12-15 của notebooks/clip-v3.ipynb).
 
-Dùng được cả từ notebook (sau `pip install git+...`) lẫn từ scripts/train.py:
+Config được viết đầy đủ trong notebook (cell 4 của notebooks/kaggle_emotic.ipynb):
     from emotic.train import train_and_evaluate
-    results = train_and_evaluate({"epochs": 2})
+    results = train_and_evaluate(CONFIG)
 """
+import difflib
 import json
 import os
 import random
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 import clip
 import numpy as np
 import torch
 from tqdm.auto import tqdm
 
-from .config import DEFAULT_CONFIG, EMOTIC_CATEGORIES
 from .data import build_loader, load_data
 from .losses import DiscreteLoss
-from .metrics import compute_class_ap, test_scikit_ap
+from .metrics import EMOTIC_CATEGORIES, compute_class_ap, test_scikit_ap
 from .model import FrozenClipGraphEmotionClassifier, infer_clip_embed_dim
+
+
+# ---------------------------------------------------------------------------
+# Kiểm tra config (thêm khóa mới: thêm vào REQUIRED_KEYS và vào CONFIG trong notebook)
+# ---------------------------------------------------------------------------
+
+REQUIRED_KEYS = (
+    "fusion_case", "clip_model", "loss_weight_type", "epochs", "lr", "batch_size", "weight_decay", "seed",
+    "graph_in_dim", "graph_hidden_dim", "graph_num_layers", "graph_dropout",
+    "data_root", "text_root", "graph_root", "output_dir", "num_workers",
+)
+VALID_VALUES = {
+    "fusion_case": ("image_graph", "image_text", "image_text_graph"),
+    "loss_weight_type": ("mean", "static", "dynamic"),
+}
+
+
+def check_config(config: Dict[str, Any]) -> None:
+    """Báo lỗi ngay (trước khi load CLIP/dữ liệu) nếu config thiếu khóa, có khóa lạ hoặc giá trị sai."""
+    missing = [key for key in REQUIRED_KEYS if key not in config]
+    if missing:
+        raise KeyError(f"CONFIG thiếu khóa: {missing}")
+    for key in config:
+        if key not in REQUIRED_KEYS:
+            hint = difflib.get_close_matches(key, REQUIRED_KEYS, n=1)
+            raise KeyError(f"Khóa lạ trong CONFIG: {key!r}" + (f". Có phải ý bạn là {hint[0]!r}?" if hint else ""))
+    for key, valid in VALID_VALUES.items():
+        if config[key] not in valid:
+            raise ValueError(f"CONFIG[{key!r}] = {config[key]!r} không hợp lệ. Chọn một trong: {list(valid)}")
 
 
 # ---------------------------------------------------------------------------
@@ -136,12 +165,13 @@ def evaluate_with_outputs(model, loader, criterion, device):
 # Toàn bộ pipeline
 # ---------------------------------------------------------------------------
 
-def train_and_evaluate(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Chạy toàn bộ pipeline. `overrides` chỉ cần chứa các khóa khác DEFAULT_CONFIG."""
-    config = {**DEFAULT_CONFIG, **(overrides or {})}
-    unknown = set(config) - set(DEFAULT_CONFIG)
-    if unknown:
-        raise KeyError(f"Khóa config không hợp lệ: {sorted(unknown)}")
+def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Chạy toàn bộ pipeline với config đầy đủ (đủ các khóa trong REQUIRED_KEYS)."""
+    check_config(config)
+    config = dict(config)
+    os.makedirs(config["output_dir"], exist_ok=True)
+    with open(os.path.join(config["output_dir"], "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
 
     seed_everything(config["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
