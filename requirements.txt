@@ -1,6 +1,13 @@
+# clip/
 ftfy
 packaging
 regex
 tqdm
 torch
 torchvision
+# emotic/, caers/
+numpy
+pandas
+scikit-learn
+Pillow
+# dgl: không liệt kê ở đây — phải cài wheel khớp torch/CUDA (xem cell 1 của notebooks/kaggle_emotic.ipynb)
