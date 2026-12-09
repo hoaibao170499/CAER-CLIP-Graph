@@ -4,10 +4,8 @@ Config được viết đầy đủ trong notebook (cell 4 của notebooks/kaggl
     from emotic.train import train_and_evaluate
     results = train_and_evaluate(CONFIG)
 """
-import difflib
 import json
 import os
-import random
 from typing import Any, Dict
 
 import clip
@@ -18,64 +16,9 @@ from tqdm.auto import tqdm
 from .data import build_loader, load_data
 from .losses import DiscreteLoss
 from .metrics import EMOTIC_CATEGORIES, compute_class_ap, test_scikit_ap
-from .model import FrozenClipGraphEmotionClassifier, infer_clip_embed_dim
-
-
-# ---------------------------------------------------------------------------
-# Kiểm tra config (thêm khóa mới: thêm vào REQUIRED_KEYS và vào CONFIG trong notebook)
-# ---------------------------------------------------------------------------
-
-REQUIRED_KEYS = (
-    "fusion_case", "clip_model", "loss_weight_type", "epochs", "lr", "batch_size", "weight_decay", "seed",
-    "graph_in_dim", "graph_hidden_dim", "graph_num_layers", "graph_dropout",
-    "data_root", "text_root", "graph_root", "output_dir", "num_workers",
-)
-VALID_VALUES = {
-    "fusion_case": ("image_graph", "image_text", "image_text_graph"),
-    "loss_weight_type": ("mean", "static", "dynamic"),
-}
-
-
-def check_config(config: Dict[str, Any]) -> None:
-    """Báo lỗi ngay (trước khi load CLIP/dữ liệu) nếu config thiếu khóa, có khóa lạ hoặc giá trị sai."""
-    missing = [key for key in REQUIRED_KEYS if key not in config]
-    if missing:
-        raise KeyError(f"CONFIG thiếu khóa: {missing}")
-    for key in config:
-        if key not in REQUIRED_KEYS:
-            hint = difflib.get_close_matches(key, REQUIRED_KEYS, n=1)
-            raise KeyError(f"Khóa lạ trong CONFIG: {key!r}" + (f". Có phải ý bạn là {hint[0]!r}?" if hint else ""))
-    for key, valid in VALID_VALUES.items():
-        if config[key] not in valid:
-            raise ValueError(f"CONFIG[{key!r}] = {config[key]!r} không hợp lệ. Chọn một trong: {list(valid)}")
-
-
-# ---------------------------------------------------------------------------
-# Tiện ích: seed, lưu checkpoint
-# ---------------------------------------------------------------------------
-
-def seed_everything(seed: int) -> None:
-    random.seed(seed)
-    os.environ["PYTHONHASHSEED"] = str(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.benchmark = True
-
-
-def save_checkpoint(path, model, optimizer, epoch, val_map, config):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    torch.save(
-        {
-            "epoch": epoch,
-            "val_map": val_map,
-            "model_state_dict": model.trainable_state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "config": config,
-            "categories": EMOTIC_CATEGORIES,
-        },
-        path,
-    )
+from .model import FrozenClipGraphEmotionClassifier
+# check_config được import ở đây để notebook vẫn dùng được `from emotic.train import check_config`.
+from .utils import check_config, infer_clip_embed_dim, save_checkpoint, set_seed
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +116,7 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
     with open(os.path.join(config["output_dir"], "config.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
 
-    seed_everything(config["seed"])
+    set_seed(config["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 

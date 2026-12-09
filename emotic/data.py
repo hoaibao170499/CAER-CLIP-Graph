@@ -8,33 +8,14 @@ import dgl
 import numpy as np
 import pandas as pd
 import torch
-from PIL import Image
 from torch.utils.data import DataLoader, Dataset
+
+from .utils import numpy_to_pil
 
 
 # ---------------------------------------------------------------------------
 # Dataset
 # ---------------------------------------------------------------------------
-
-def numpy_to_pil(image: np.ndarray) -> Image.Image:
-    image = np.asarray(image)
-
-    if image.ndim == 2:
-        pass
-    elif image.ndim == 3 and image.shape[0] in (1, 3) and image.shape[-1] not in (1, 3):
-        image = np.transpose(image, (1, 2, 0))
-    elif image.ndim != 3:
-        raise ValueError(f"Unsupported image shape: {image.shape}")
-
-    if image.dtype != np.uint8:
-        if image.max() <= 1.0:
-            image = image * 255.0
-        image = np.clip(image, 0, 255).astype(np.uint8)
-
-    if image.ndim == 3 and image.shape[-1] == 1:
-        image = image[..., 0]
-    return Image.fromarray(image).convert("RGB")
-
 
 class EmoticClipGraphDataset(Dataset):
     def __init__(self, context_images, body_images, labels, texts: List[str], graphs: List, preprocess):

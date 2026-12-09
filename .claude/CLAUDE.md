@@ -18,7 +18,7 @@ Repo **CAER-CLIP-Graph** (https://github.com/hoaibao170499/CAER-CLIP-Graph) dự
 | Đường dẫn | Vai trò |
 |---|---|
 | `clip/` | Code gốc của OpenAI. **Không sửa**; nếu bắt buộc phải sửa thì ghi rõ lý do. |
-| `emotic/` | Code EMOTIC: `data.py`, `model.py`, `losses.py`, `metrics.py` (kèm `EMOTIC_CATEGORIES`), `train.py` (`train_and_evaluate(config)`, `check_config`, `REQUIRED_KEYS`). Không có file config: config nằm trong notebook. |
+| `emotic/` | Code EMOTIC: `data.py`, `model.py`, `losses.py`, `metrics.py` (kèm `EMOTIC_CATEGORIES`), `train.py` (`train_and_evaluate(config)`), `utils.py` (hàm hỗ trợ: `check_config`/`REQUIRED_KEYS`/`VALID_VALUES`, `seed_everything`, `save_checkpoint`, `numpy_to_pil`, `get_graph_node_features`, `infer_clip_embed_dim`). Không có file config: config nằm trong notebook. |
 | `caers/` | Code CAER-S: `__init__.py` (`CAERS_CATEGORIES`), `losses.py` (`CAERSLoss`), `metrics.py` (`compute_metrics`, `compute_class_report`, `compute_confusion_matrix`). **Chưa có** dataset, model và vòng train. |
 | `notebooks/kaggle_emotic.ipynb` | Notebook chạy chính cho EMOTIC: cài môi trường → `pip install` repo → kiểm tra GPU/dữ liệu → `train_and_evaluate(CONFIG)` → tóm tắt. |
 | `notebooks/test_connection.ipynb` | Kiểm tra kết nối Kaggle Jupyter Server và GPU. |
@@ -31,7 +31,7 @@ Nguyên tắc: **notebook mỏng, code nằm trong package**. Logic mới (model
 **Config EMOTIC (người dùng muốn config nằm hết trong notebook, không dùng file config.py):**
 - Thí nghiệm mới: chỉ sửa cell 4 của `kaggle_emotic.ipynb`, gồm `EXPERIMENT_NAME` + dict `CONFIG` **đầy đủ** 17 khóa, có comment giá trị hợp lệ.
 - `train_and_evaluate(CONFIG)` gọi `check_config` trước khi load CLIP/dữ liệu: báo lỗi khi thiếu khóa, có khóa lạ (gợi ý tên gần đúng) hoặc `fusion_case`/`loss_weight_type` sai.
-- Thêm khóa mới: thêm vào `REQUIRED_KEYS` (và `VALID_VALUES` nếu có tập giá trị) trong `emotic/train.py` **và** vào `CONFIG` ở cell 4.
+- Thêm khóa mới: thêm vào `REQUIRED_KEYS` (và `VALID_VALUES` nếu có tập giá trị) trong `emotic/utils.py` **và** vào `CONFIG` ở cell 4.
 - `train_and_evaluate` ghi `config.json` vào `output_dir`.
 
 ## Quy trình chạy (VS Code ↔ GitHub ↔ Kaggle)

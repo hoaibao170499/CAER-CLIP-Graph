@@ -1,31 +1,15 @@
 """Nhánh graph (GraphEmotionPrior) và mô hình chính FrozenClipGraphEmotionClassifier."""
-import clip
 import dgl
 import torch
 import torch.nn as nn
 from dgl.nn import GraphConv
 
+from .utils import get_graph_node_features
+
 
 # ---------------------------------------------------------------------------
 # Nhánh graph
 # ---------------------------------------------------------------------------
-
-def get_graph_node_features(graph):
-    candidate_keys = ["feat", "x", "h", "features", "node_feat", "ndata"]
-    for key in candidate_keys:
-        if key in graph.ndata:
-            return graph.ndata[key].float()
-
-    tensor_keys = [key for key, value in graph.ndata.items() if torch.is_tensor(value) and value.ndim == 2]
-    if len(tensor_keys) == 1:
-        return graph.ndata[tensor_keys[0]].float()
-
-    raise KeyError(
-        "Không tìm thấy node feature trong graph.ndata. "
-        f"Các key hiện có: {list(graph.ndata.keys())}. "
-        "Hãy đổi candidate_keys trong get_graph_node_features cho đúng key feature của graph."
-    )
-
 
 class GraphEmotionPrior(nn.Module):
     def __init__(self, in_dim: int = 100, hidden_dim: int = 128, num_layers: int = 2, dropout: float = 0.2, num_labels: int = 26):
@@ -150,15 +134,3 @@ class FrozenClipGraphEmotionClassifier(nn.Module):
 
     def trainable_state_dict(self):
         return {key: value for key, value in self.state_dict().items() if not key.startswith("clip_model.")}
-
-
-def infer_clip_embed_dim(clip_model: nn.Module, device: torch.device) -> int:
-    input_resolution = clip_model.visual.input_resolution
-    dummy_image = torch.zeros(1, 3, input_resolution, input_resolution, device=device)
-    dummy_text = clip.tokenize([""], truncate=True).to(device)
-    with torch.no_grad():
-        image_dim = clip_model.encode_image(dummy_image).shape[-1]
-        text_dim = clip_model.encode_text(dummy_text).shape[-1]
-    if image_dim != text_dim:
-        raise ValueError(f"Image embedding dim ({image_dim}) and text embedding dim ({text_dim}) differ.")
-    return int(image_dim)
