@@ -1,6 +1,6 @@
-"""Train → chọn checkpoint theo val mAP → test (tương đương cell 12-15 của notebooks/clip-v3.ipynb).
+"""Train → chọn checkpoint theo val mAP → test.
 
-Config được viết đầy đủ trong notebook (cell 4 của notebooks/kaggle_emotic.ipynb):
+Config được viết đầy đủ trong notebook (cell CONFIG của notebooks/kaggle_emotic.ipynb):
     from emotic.train import train_and_evaluate
     results = train_and_evaluate(CONFIG)
 """
@@ -16,43 +16,49 @@ from tqdm.auto import tqdm
 from .data import build_loader, load_data
 from .losses import DiscreteLoss
 from .metrics import EMOTIC_CATEGORIES, compute_class_ap, test_scikit_ap
-from .model import FrozenClipGraphEmotionClassifier
+from .model import FrozenClipEmotionClassifier, HFFaceEncoder, count_trainable
 # check_config được import ở đây để notebook vẫn dùng được `from emotic.train import check_config`.
 from .utils import check_config, infer_clip_embed_dim, save_checkpoint, set_seed
+
+
+def run_name(config: Dict[str, Any]) -> str:
+    """Tên dùng cho file output, để các cấu hình khác nhau không ghi đè nhau."""
+    return f"{config['fusion_case']}_{config['image_fusion']}"
 
 
 # ---------------------------------------------------------------------------
 # Một epoch train / eval
 # ---------------------------------------------------------------------------
 
-def set_model_mode(model, is_train: bool):
-    model.image_head.train(is_train)
-    model.text_head.train(is_train)
-    model.graph_prior.train(is_train)
-    model.clip_model.eval()
+def _to_device(batch, device):
+    context, body, text, faces, face_rows, labels = batch
+    return (
+        context.to(device, non_blocking=True),
+        body.to(device, non_blocking=True),
+        text.to(device, non_blocking=True),
+        faces.to(device, non_blocking=True) if faces is not None else None,
+        face_rows.to(device),
+        labels.to(device, non_blocking=True),
+    )
 
 
 def run_epoch(model, loader, criterion, device, optimizer=None):
     is_train = optimizer is not None
-    set_model_mode(model, is_train)
+    model.set_mode(is_train)
 
     total_loss = 0.0
     preds_batches = []
     labels_batches = []
 
     progress = tqdm(loader, leave=False, desc="train" if is_train else "eval")
-    for context, body, text, graphs, labels in progress:
-        context = context.to(device, non_blocking=True)
-        body = body.to(device, non_blocking=True)
-        text = text.to(device, non_blocking=True)
-        graphs = graphs.to(device)
-        labels = labels.to(device, non_blocking=True)
+    for batch in progress:
+        context, body, text, faces, face_rows, labels = _to_device(batch, device)
 
         if is_train:
             optimizer.zero_grad(set_to_none=True)
 
         with torch.set_grad_enabled(is_train):
-            preds, outputs = model(context, body, text, graphs)
+            preds, outputs = model(context, body, text, faces, face_rows)
             loss = criterion(preds, labels)
             if is_train:
                 loss.backward()
@@ -75,21 +81,16 @@ def run_epoch(model, loader, criterion, device, optimizer=None):
 
 @torch.no_grad()
 def evaluate_with_outputs(model, loader, criterion, device):
-    set_model_mode(model, False)
+    model.set_mode(False)
 
     total_loss = 0.0
     preds_batches = []
     labels_batches = []
 
     progress = tqdm(loader, leave=False, desc="test")
-    for context, body, text, graphs, labels in progress:
-        context = context.to(device, non_blocking=True)
-        body = body.to(device, non_blocking=True)
-        text = text.to(device, non_blocking=True)
-        graphs = graphs.to(device)
-        labels = labels.to(device, non_blocking=True)
-
-        preds, outputs = model(context, body, text, graphs)
+    for batch in progress:
+        context, body, text, faces, face_rows, labels = _to_device(batch, device)
+        preds, outputs = model(context, body, text, faces, face_rows)
         loss = criterion(preds, labels)
 
         total_loss += loss.item()
@@ -104,6 +105,13 @@ def evaluate_with_outputs(model, loader, criterion, device):
     return avg_loss, mean_ap, preds_np, labels_np
 
 
+def _subset_map(preds: np.ndarray, labels: np.ndarray, mask: np.ndarray):
+    if not mask.any():
+        return None
+    ind2cat = {i: category for i, category in enumerate(EMOTIC_CATEGORIES)}
+    return test_scikit_ap(preds[mask].T, labels[mask].T, ind2cat)
+
+
 # ---------------------------------------------------------------------------
 # Toàn bộ pipeline
 # ---------------------------------------------------------------------------
@@ -112,8 +120,9 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
     """Chạy toàn bộ pipeline với config đầy đủ (đủ các khóa trong REQUIRED_KEYS)."""
     check_config(config)
     config = dict(config)
+    name = run_name(config)
     os.makedirs(config["output_dir"], exist_ok=True)
-    with open(os.path.join(config["output_dir"], "config.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(config["output_dir"], f"config_{name}.json"), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
 
     set_seed(config["seed"])
@@ -126,26 +135,43 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
     for parameter in clip_model.parameters():
         parameter.requires_grad = False
 
-    print("Loading data and graphs...")
-    train_data, val_data, test_data = load_data(config["data_root"], config["text_root"], config["graph_root"])
-    print("Train:", train_data.context.shape, train_data.body.shape, train_data.labels.shape, len(train_data.texts), len(train_data.graphs))
-    print("Val:  ", val_data.context.shape, val_data.body.shape, val_data.labels.shape, len(val_data.texts), len(val_data.graphs))
-    print("Test: ", test_data.context.shape, test_data.body.shape, test_data.labels.shape, len(test_data.texts), len(test_data.graphs))
-    print("Graph ndata keys:", list(train_data.graphs[0].ndata.keys()))
+    uses_faces = config["image_fusion"] == "face_residual"
+    face_encoder, face_preprocess = None, None
+    if uses_faces and config["face_encoder"] != "clip":
+        print(f"Loading face encoder: {config['face_encoder']}")
+        face_encoder = HFFaceEncoder(config["face_encoder"]).to(device)
+        face_preprocess = face_encoder.preprocess_fn()
 
-    train_loader = build_loader(train_data, preprocess, config["batch_size"], True, config["num_workers"])
-    val_loader = build_loader(val_data, preprocess, config["batch_size"], False, config["num_workers"])
-    test_loader = build_loader(test_data, preprocess, config["batch_size"], False, config["num_workers"])
+    print("Loading data...")
+    face_rule = {
+        "conf_full": config["face_conf_full"],
+        "conf_partial": config["face_conf_partial"],
+        "min_size": config["face_min_size"],
+    }
+    train_data, val_data, test_data = load_data(
+        config["data_root"], config["text_root"], config["face_root"] if uses_faces else None, face_rule
+    )
+    face_rates = {}
+    for split_name, split in (("train", train_data), ("val", val_data), ("test", test_data)):
+        face_rates[split_name] = split.face_valid_rate
+        print(f"{split_name:5s}: context {split.context.shape} body {split.body.shape} labels {split.labels.shape} "
+              f"texts {len(split.texts)} | mặt rõ {split.face_valid_rate:.1%}")
+
+    loaders = {
+        split_name: build_loader(split, preprocess, config["batch_size"], split_name == "train", config["num_workers"], face_preprocess)
+        for split_name, split in (("train", train_data), ("val", val_data), ("test", test_data))
+    }
 
     embed_dim = infer_clip_embed_dim(clip_model, device)
-    model = FrozenClipGraphEmotionClassifier(
+    model = FrozenClipEmotionClassifier(
         clip_model,
         embed_dim=embed_dim,
-        graph_in_dim=config["graph_in_dim"],
-        graph_hidden_dim=config["graph_hidden_dim"],
-        graph_num_layers=config["graph_num_layers"],
-        graph_dropout=config["graph_dropout"],
         fusion_case=config["fusion_case"],
+        image_fusion=config["image_fusion"],
+        fusion_dim=config["fusion_dim"],
+        fusion_heads=config["fusion_heads"],
+        fusion_dropout=config["fusion_dropout"],
+        face_encoder=face_encoder,
         num_labels=26,
     ).to(device)
     criterion = DiscreteLoss(weight_type=config["loss_weight_type"], device=device)
@@ -155,20 +181,19 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
         weight_decay=config["weight_decay"],
     )
 
+    trainable = count_trainable(model)
     print(f"CLIP embedding dim: {embed_dim}")
-    print(f"Trainable parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
+    print(f"Trainable parameters ({name}): {trainable:,}")
 
     # ---- Train ----
-    os.makedirs(config["output_dir"], exist_ok=True)
     best_val_map = -1.0
-    fusion_case_name = config["fusion_case"]
-    best_path = os.path.join(config["output_dir"], f"best_{fusion_case_name}.pt")
-    last_path = os.path.join(config["output_dir"], f"last_{fusion_case_name}.pt")
+    best_path = os.path.join(config["output_dir"], f"best_{name}.pt")
+    last_path = os.path.join(config["output_dir"], f"last_{name}.pt")
     history = []
 
     for epoch in range(1, config["epochs"] + 1):
-        train_loss, train_map = run_epoch(model, train_loader, criterion, device, optimizer)
-        val_loss, val_map = run_epoch(model, val_loader, criterion, device)
+        train_loss, train_map = run_epoch(model, loaders["train"], criterion, device, optimizer)
+        val_loss, val_map = run_epoch(model, loaders["val"], criterion, device)
 
         row = {
             "epoch": epoch,
@@ -178,7 +203,7 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
             "val_mAP": val_map,
         }
         history.append(row)
-        with open(os.path.join(config["output_dir"], f"history_{fusion_case_name}.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(config["output_dir"], f"history_{name}.json"), "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2)
 
         print(
@@ -196,17 +221,37 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
     # ---- Test với checkpoint val tốt nhất ----
     print(f"Loading best checkpoint for test evaluation: {best_path}")
     checkpoint = torch.load(best_path, map_location=device, weights_only=True)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+    missing, unexpected = model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+    missing = [key for key in missing if not key.startswith(("clip_model.", "face_encoder."))]
+    if missing or unexpected:
+        raise RuntimeError(f"Checkpoint không khớp mô hình. Thiếu: {missing}; thừa: {unexpected}")
 
-    test_loss, test_map, test_preds, test_labels = evaluate_with_outputs(model, test_loader, criterion, device)
+    test_loss, test_map, test_preds, test_labels = evaluate_with_outputs(model, loaders["test"], criterion, device)
     class_ap_df = compute_class_ap(test_preds, test_labels, label_names=EMOTIC_CATEGORIES)
 
-    class_ap_path = os.path.join(config["output_dir"], f"test_class_ap_{fusion_case_name}.csv")
-    metrics_path = os.path.join(config["output_dir"], f"test_metrics_{fusion_case_name}.json")
-    class_ap_df.to_csv(class_ap_path, index=False)
+    has_face = test_data.face_index >= 0
+    metrics = {
+        "test_loss": test_loss,
+        "test_mAP": test_map,
+        "best_val_mAP": best_val_map,
+        "best_epoch": checkpoint["epoch"],
+        "trainable_parameters": trainable,
+        "face_valid_rate": face_rates,
+        "test_mAP_face": _subset_map(test_preds, test_labels, has_face),
+        "test_mAP_no_face": _subset_map(test_preds, test_labels, ~has_face),
+    }
 
+    class_ap_path = os.path.join(config["output_dir"], f"test_class_ap_{name}.csv")
+    metrics_path = os.path.join(config["output_dir"], f"test_metrics_{name}.json")
+    class_ap_df.to_csv(class_ap_path, index=False)
+    np.save(os.path.join(config["output_dir"], f"test_preds_{name}.npy"), test_preds)
+    np.save(os.path.join(config["output_dir"], "test_labels.npy"), test_labels)
+    np.save(os.path.join(config["output_dir"], f"test_face_index_{name}.npy"), test_data.face_index)
+    if test_data.filenames is not None:
+        with open(os.path.join(config["output_dir"], "test_filenames.json"), "w", encoding="utf-8") as f:
+            json.dump(test_data.filenames, f)
     with open(metrics_path, "w", encoding="utf-8") as f:
-        json.dump({"test_loss": test_loss, "test_mAP": test_map}, f, indent=2)
+        json.dump(metrics, f, indent=2)
 
     print(f"Test | loss={test_loss:.6f} mAP={test_map:.5f}")
     print(f"Saved class AP: {class_ap_path}")
@@ -220,4 +265,5 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
         "test_loss": test_loss,
         "test_mAP": test_map,
         "class_ap": class_ap_df,
+        "metrics": metrics,
     }

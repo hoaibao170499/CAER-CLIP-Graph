@@ -1,4 +1,4 @@
-"""Hàm hỗ trợ dùng chung cho emotic/: kiểm tra config, seed, checkpoint, chuyển ảnh, graph, CLIP."""
+"""Hàm hỗ trợ dùng chung cho emotic/: kiểm tra config, seed, checkpoint, chuyển ảnh, CLIP."""
 import difflib
 import os
 import random
@@ -18,12 +18,14 @@ from .metrics import EMOTIC_CATEGORIES
 # ---------------------------------------------------------------------------
 
 REQUIRED_KEYS = (
-    "fusion_case", "clip_model", "loss_weight_type", "epochs", "lr", "batch_size", "weight_decay", "seed",
-    "graph_in_dim", "graph_hidden_dim", "graph_num_layers", "graph_dropout",
-    "data_root", "text_root", "graph_root", "output_dir", "num_workers",
+    "fusion_case", "image_fusion", "clip_model", "loss_weight_type", "epochs", "lr", "batch_size", "weight_decay", "seed",
+    "fusion_dim", "fusion_heads", "fusion_dropout",
+    "face_root", "face_encoder", "face_conf_full", "face_conf_partial", "face_min_size",
+    "data_root", "text_root", "output_dir", "num_workers",
 )
 VALID_VALUES = {
-    "fusion_case": ("image_graph", "image_text", "image_text_graph"),
+    "fusion_case": ("image", "image_text"),
+    "image_fusion": ("concat", "body_context", "face_residual"),
     "loss_weight_type": ("mean", "static", "dynamic"),
 }
 
@@ -40,6 +42,10 @@ def check_config(config: Dict[str, Any]) -> None:
     for key, valid in VALID_VALUES.items():
         if config[key] not in valid:
             raise ValueError(f"CONFIG[{key!r}] = {config[key]!r} không hợp lệ. Chọn một trong: {list(valid)}")
+    if config["image_fusion"] == "face_residual" and not config["face_root"]:
+        raise ValueError('image_fusion = "face_residual" cần face_root (thư mục chứa {split}_faces.npy và {split}_face_rows.csv).')
+    if config["fusion_dim"] % config["fusion_heads"] != 0:
+        raise ValueError("fusion_dim phải chia hết cho fusion_heads.")
 
 
 # ---------------------------------------------------------------------------
@@ -95,25 +101,8 @@ def numpy_to_pil(image: np.ndarray) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# Mô hình: node feature của DGL graph, số chiều embedding của CLIP
+# Mô hình: số chiều embedding của CLIP
 # ---------------------------------------------------------------------------
-
-def get_graph_node_features(graph):
-    candidate_keys = ["feat", "x", "h", "features", "node_feat", "ndata"]
-    for key in candidate_keys:
-        if key in graph.ndata:
-            return graph.ndata[key].float()
-
-    tensor_keys = [key for key, value in graph.ndata.items() if torch.is_tensor(value) and value.ndim == 2]
-    if len(tensor_keys) == 1:
-        return graph.ndata[tensor_keys[0]].float()
-
-    raise KeyError(
-        "Không tìm thấy node feature trong graph.ndata. "
-        f"Các key hiện có: {list(graph.ndata.keys())}. "
-        "Hãy đổi candidate_keys trong get_graph_node_features cho đúng key feature của graph."
-    )
-
 
 def infer_clip_embed_dim(clip_model: nn.Module, device: torch.device) -> int:
     input_resolution = clip_model.visual.input_resolution

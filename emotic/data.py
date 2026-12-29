@@ -1,10 +1,14 @@
-"""Đọc dữ liệu EMOTIC (ảnh npy, text csv, graph DGL), Dataset và DataLoader."""
+"""Đọc dữ liệu EMOTIC (ảnh npy, text csv, mặt đã trích), Dataset và DataLoader.
+
+Nhánh mặt: chỉ mẫu có mặt rõ mới mang ảnh mặt. Mẫu không có mặt rõ không có ảnh mặt nào
+(không điền 0, không điền nhiễu, không điền token thay thế); `collate_emotic` chỉ gom các mặt có thật
+kèm `face_rows` là vị trí của chúng trong batch.
+"""
 import os
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import clip
-import dgl
 import numpy as np
 import pandas as pd
 import torch
@@ -12,50 +16,30 @@ from torch.utils.data import DataLoader, Dataset
 
 from .utils import numpy_to_pil
 
+SPLITS = ("train", "val", "test")
+
+
+# ---------------------------------------------------------------------------
+# Chọn mặt rõ từ {split}_face_rows.csv (do emotic/face_extract.py sinh ra)
+# ---------------------------------------------------------------------------
+
+def select_valid_faces(rows: pd.DataFrame, conf_full: float, conf_partial: float, min_size: float) -> np.ndarray:
+    """Vị trí mặt trong `{split}_faces.npy` cho từng người, hoặc -1 nếu không có mặt rõ.
+
+    Mặt rõ: đã cắt được (face_index >= 0), cạnh ngắn của mặt trên ảnh gốc >= min_size, và
+    conf >= conf_full (mặt toàn bộ) hoặc >= conf_partial (một phần mặt, ước lượng từ keypoint).
+    """
+    face_index = rows["face_index"].to_numpy(dtype=np.int64)
+    kind = rows["kind"].fillna("").astype(str).to_numpy()
+    conf = rows["conf"].to_numpy(dtype=np.float64)
+    short_side = rows["short_side"].to_numpy(dtype=np.float64)
+    threshold = np.where(kind == "full", conf_full, np.where(kind == "partial", conf_partial, np.inf))
+    valid = (face_index >= 0) & (short_side >= min_size) & (conf >= threshold)
+    return np.where(valid, face_index, -1)
+
 
 # ---------------------------------------------------------------------------
 # Dataset
-# ---------------------------------------------------------------------------
-
-class EmoticClipGraphDataset(Dataset):
-    def __init__(self, context_images, body_images, labels, texts: List[str], graphs: List, preprocess):
-        if not (len(context_images) == len(body_images) == len(labels) == len(texts) == len(graphs)):
-            raise ValueError(
-                "Context images, body images, labels, texts, and graphs must have the same number of samples. "
-                f"Got {len(context_images)}, {len(body_images)}, {len(labels)}, {len(texts)}, {len(graphs)}."
-            )
-        self.context_images = context_images
-        self.body_images = body_images
-        self.labels = labels.astype(np.float32)
-        self.texts = texts
-        self.graphs = graphs
-        self.preprocess = preprocess
-
-    def __len__(self) -> int:
-        return len(self.labels)
-
-    def __getitem__(self, index: int):
-        context = self.preprocess(numpy_to_pil(self.context_images[index]))
-        body = self.preprocess(numpy_to_pil(self.body_images[index]))
-        text = clip.tokenize(self.texts[index], truncate=True).squeeze(0)
-        label = torch.from_numpy(self.labels[index])
-        graph = self.graphs[index]
-        return context, body, text, graph, label
-
-
-def collate_emotic_graph(batch):
-    contexts, bodies, texts, graphs, labels = zip(*batch)
-    return (
-        torch.stack(contexts, dim=0),
-        torch.stack(bodies, dim=0),
-        torch.stack(texts, dim=0),
-        dgl.batch(list(graphs)),
-        torch.stack(labels, dim=0),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Đọc file và tạo DataLoader
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -64,41 +48,120 @@ class SplitData:
     body: np.ndarray
     labels: np.ndarray
     texts: List[str]
-    graphs: List
+    faces: Optional[np.ndarray] = None        # [M, H, W, 3], chỉ các mặt cắt được
+    face_index: Optional[np.ndarray] = None   # [N], vị trí trong `faces` hoặc -1 (không có mặt rõ)
+    filenames: Optional[List[str]] = None     # [N], tên ảnh gốc (dùng cho bootstrap theo ảnh)
+
+    def __post_init__(self):
+        n = len(self.labels)
+        if not (len(self.context) == len(self.body) == len(self.texts) == n):
+            raise ValueError(
+                "Context, body, labels và texts phải cùng số mẫu. "
+                f"Got {len(self.context)}, {len(self.body)}, {n}, {len(self.texts)}."
+            )
+        if self.face_index is None:
+            self.face_index = np.full(n, -1, dtype=np.int64)
+        if len(self.face_index) != n:
+            raise ValueError(f"face_index có {len(self.face_index)} dòng, cần {n}.")
+        if (self.face_index >= 0).any():
+            if self.faces is None:
+                raise ValueError("Có mẫu mặt rõ nhưng không có mảng faces.")
+            if int(self.face_index.max()) >= len(self.faces):
+                raise ValueError("face_index trỏ ra ngoài mảng faces.")
+
+    @property
+    def face_valid_rate(self) -> float:
+        return float((self.face_index >= 0).mean()) if len(self.face_index) else 0.0
 
 
-def load_graph_list(path: str) -> List:
-    graphs, _ = dgl.data.utils.load_graphs(path)
-    return graphs
+class EmoticDataset(Dataset):
+    def __init__(self, split: SplitData, preprocess: Callable, face_preprocess: Optional[Callable] = None):
+        self.split = split
+        self.labels = split.labels.astype(np.float32)
+        self.preprocess = preprocess
+        self.face_preprocess = face_preprocess or preprocess
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def __getitem__(self, index: int):
+        split = self.split
+        context = self.preprocess(numpy_to_pil(split.context[index]))
+        body = self.preprocess(numpy_to_pil(split.body[index]))
+        text = clip.tokenize(split.texts[index], truncate=True).squeeze(0)
+        label = torch.from_numpy(self.labels[index])
+        face_pos = int(split.face_index[index])
+        face = self.face_preprocess(numpy_to_pil(split.faces[face_pos])) if face_pos >= 0 else None
+        return context, body, text, face, label
 
 
-def load_data(data_root: str, text_root: str, graph_root: str) -> Tuple[SplitData, SplitData, SplitData]:
-    train = SplitData(
-        context=np.load(os.path.join(data_root, "train_context.npy")),
-        body=np.load(os.path.join(data_root, "train_body.npy")),
-        labels=np.load(os.path.join(data_root, "train_cat.npy")),
-        texts=pd.read_csv(os.path.join(text_root, "train.csv"))["Output"].fillna("").tolist(),
-        graphs=load_graph_list(os.path.join(graph_root, "train_graphs.bin")),
+def collate_emotic(batch):
+    """Trả về (context, body, text, faces, face_rows, labels).
+
+    faces: [F, 3, H, W] chỉ gồm các mặt có thật (F có thể bằng 0 → faces = None);
+    face_rows: [F] vị trí trong batch của từng mặt.
+    """
+    contexts, bodies, texts, faces, labels = zip(*batch)
+    rows = [i for i, face in enumerate(faces) if face is not None]
+    face_tensor = torch.stack([faces[i] for i in rows], dim=0) if rows else None
+    return (
+        torch.stack(contexts, dim=0),
+        torch.stack(bodies, dim=0),
+        torch.stack(texts, dim=0),
+        face_tensor,
+        torch.tensor(rows, dtype=torch.long),
+        torch.stack(labels, dim=0),
     )
-    val = SplitData(
-        context=np.load(os.path.join(data_root, "val_context.npy")),
-        body=np.load(os.path.join(data_root, "val_body.npy")),
-        labels=np.load(os.path.join(data_root, "val_cat.npy")),
-        texts=pd.read_csv(os.path.join(text_root, "val.csv"))["Output"].fillna("").tolist(),
-        graphs=load_graph_list(os.path.join(graph_root, "val_graphs.bin")),
-    )
-    test = SplitData(
-        context=np.load(os.path.join(data_root, "test_context.npy")),
-        body=np.load(os.path.join(data_root, "test_body.npy")),
-        labels=np.load(os.path.join(data_root, "test_cat.npy")),
-        texts=pd.read_csv(os.path.join(text_root, "test.csv"))["Output"].fillna("").tolist(),
-        graphs=load_graph_list(os.path.join(graph_root, "test_graphs.bin")),
-    )
-    return train, val, test
 
 
-def build_loader(split: SplitData, preprocess, batch_size: int, shuffle: bool, num_workers: int) -> DataLoader:
-    dataset = EmoticClipGraphDataset(split.context, split.body, split.labels, split.texts, split.graphs, preprocess)
+# ---------------------------------------------------------------------------
+# Đọc file và tạo DataLoader
+# ---------------------------------------------------------------------------
+
+def _load_split(split: str, data_root: str, text_root: str, face_root: Optional[str], face_rule: Optional[dict]) -> SplitData:
+    texts_df = pd.read_csv(os.path.join(text_root, f"{split}.csv"))
+    data = SplitData(
+        context=np.load(os.path.join(data_root, f"{split}_context.npy")),
+        body=np.load(os.path.join(data_root, f"{split}_body.npy")),
+        labels=np.load(os.path.join(data_root, f"{split}_cat.npy")),
+        texts=texts_df["Output"].fillna("").tolist(),
+        filenames=texts_df["Filename"].astype(str).tolist() if "Filename" in texts_df.columns else None,
+    )
+    if face_root:
+        rows = pd.read_csv(os.path.join(face_root, f"{split}_face_rows.csv"))
+        if len(rows) != len(data.labels):
+            raise ValueError(f"[{split}] face_rows.csv có {len(rows)} dòng, npy có {len(data.labels)} dòng.")
+        if data.filenames is not None and list(rows["Filename"].astype(str)) != data.filenames:
+            raise ValueError(f"[{split}] Filename trong face_rows.csv không khớp thứ tự dòng của {split}.csv.")
+        rule = face_rule or {}
+        data.face_index = select_valid_faces(
+            rows, rule.get("conf_full", 0.0), rule.get("conf_partial", 0.0), rule.get("min_size", 0.0)
+        )
+        data.faces = np.load(os.path.join(face_root, f"{split}_faces.npy"), mmap_mode="r")
+        data.filenames = rows["Filename"].astype(str).tolist()
+        data.__post_init__()
+    return data
+
+
+def load_data(
+    data_root: str,
+    text_root: str,
+    face_root: Optional[str] = None,
+    face_rule: Optional[dict] = None,
+) -> Tuple[SplitData, SplitData, SplitData]:
+    """face_root = None hoặc "" → không dùng mặt (mọi mẫu có face_index = -1)."""
+    return tuple(_load_split(split, data_root, text_root, face_root, face_rule) for split in SPLITS)
+
+
+def build_loader(
+    split: SplitData,
+    preprocess,
+    batch_size: int,
+    shuffle: bool,
+    num_workers: int,
+    face_preprocess=None,
+) -> DataLoader:
+    dataset = EmoticDataset(split, preprocess, face_preprocess)
     if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") is not None:
         num_workers = 0
     return DataLoader(
@@ -108,5 +171,5 @@ def build_loader(split: SplitData, preprocess, batch_size: int, shuffle: bool, n
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
         drop_last=False,
-        collate_fn=collate_emotic_graph,
+        collate_fn=collate_emotic,
     )

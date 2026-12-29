@@ -10,4 +10,5 @@ numpy
 pandas
 scikit-learn
 Pillow
-# dgl: không liệt kê ở đây — phải cài wheel khớp torch/CUDA (xem cell 1 của notebooks/kaggle_emotic.ipynb)
+# emotic/face_extract.py (trích mặt): opencv-python-headless (Kaggle có sẵn cv2)
+# image_fusion = "face_residual" với face_encoder là model Hugging Face: transformers (Kaggle có sẵn)
