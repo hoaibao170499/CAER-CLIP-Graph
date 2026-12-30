@@ -369,7 +369,7 @@ def extract_split(
     groups = df.groupby(["Folder", "Filename"], sort=False)
     for (folder, filename), rows in tqdm(groups, total=groups.ngroups, desc=f"faces {split}"):
         path = os.path.join(image_root, folder, filename)
-        image = np.asarray(Image.open(path).convert("RGB"))
+        image = np.array(Image.open(path).convert("RGB"))  # np.array: bản ghi được, torch.from_numpy không cảnh báo
         people, faces = detectors.detect(image)
         for row, item in rows.iterrows():
             bbox = parse_bbox(item["BBox"])
@@ -398,7 +398,8 @@ def extract_split(
 
     final = np.lib.format.open_memmap(os.path.join(out_dir, f"{split}_faces.npy"), mode="w+", dtype=np.uint8, shape=(count, size, size, 3))
     for start in range(0, count, 1024):
-        final[start:start + 1024] = buffer[start:start + 1024]
+        end = min(start + 1024, count)
+        final[start:end] = buffer[start:end]
     final.flush()
     del final, buffer
     os.remove(tmp_path)
