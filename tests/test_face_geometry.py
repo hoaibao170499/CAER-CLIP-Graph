@@ -12,8 +12,10 @@ from emotic.face_extract import (  # noqa: E402
     choose_threshold,
     expand_and_clip,
     face_box_from_keypoints,
+    format_box,
     locate_face,
     match_face,
+    parse_bbox,
     pick_labeled_person,
 )
 
@@ -88,6 +90,26 @@ def test_only_ears_is_rejected():
     assert face_box_from_keypoints(back, KP) is None
     one_eye = person((0, 0, 200, 300), leye=(90, 40), lear=(80, 40))
     assert face_box_from_keypoints(one_eye, KP) is None
+
+
+def test_person_box_is_chosen_person():
+    big = person((10, 10, 110, 210), nose=(60, 40), leye=(50, 30), reye=(70, 30))
+    small = person((120, 10, 160, 90))
+    result = locate_face([small, big], [], bbox=(0, 0, 200, 220), kp_thresh=KP)
+    assert result["person_box"] == big["box"]
+    # Người được chọn quay lưng: không có mặt nhưng vẫn biết đã chọn ai.
+    back = person((0, 0, 200, 300), lear=(80, 40), rear=(120, 40))
+    result = locate_face([back], [], bbox=(0, 0, 210, 310), kp_thresh=KP)
+    assert result["kind"] == "" and result["person_box"] == back["box"]
+    # Không có người nào trong bbox.
+    result = locate_face([], [face((50, 50, 80, 80))], bbox=(0, 0, 200, 200), kp_thresh=KP)
+    assert result["person_box"] is None
+
+
+def test_format_box_round_trip():
+    assert format_box(None) == ""
+    assert format_box((80, 80, 220, 220)) == "[80, 80, 220, 220]"
+    assert parse_bbox(format_box((1.5, 2.25, 300.0, 400.125))) == (1.5, 2.25, 300.0, 400.12)
 
 
 def test_no_person_needs_exactly_one_face():

@@ -35,6 +35,10 @@ YUNET_URL = (
 FACE_ROWS_COLUMNS = [
     "row", "Folder", "Filename", "BBox", "face_index", "kind", "conf", "short_side",
     "n_people", "area_ratio", "face_shared",
+    # Toạ độ trên ảnh gốc, dạng "[x1, y1, x2, y2]" như cột BBox (đọc lại bằng parse_bbox); rỗng nếu không có.
+    # person_box: người được chọn là người được gán nhãn; face_box: box mặt (YuNet hoặc ước lượng từ keypoint);
+    # crop_box: vùng thật sự được cắt (đã nới lề, vuông, nằm trong ảnh), tức đúng các pixel trong faces.npy.
+    "person_box", "face_box", "crop_box",
 ]
 
 
@@ -203,10 +207,14 @@ def locate_face(people: Sequence[Dict], faces: Sequence[Dict], bbox: Box, kp_thr
     """Áp dụng toàn bộ quy tắc cho một người được gán nhãn.
 
     Trả về dict gồm kind ("full" / "partial" / ""), box mặt (hoặc None), conf, n_people, area_ratio,
-    face_key (để phát hiện hai người được gán nhãn khác nhau dùng chung một mặt).
+    face_key (để phát hiện hai người được gán nhãn khác nhau dùng chung một mặt),
+    person_box (box của người được chọn là người được gán nhãn, hoặc None).
     """
     person, n_people, area_ratio = pick_labeled_person(people, bbox, min_inside_frac)
-    result = {"kind": "", "box": None, "conf": float("nan"), "n_people": n_people, "area_ratio": area_ratio, "face_key": None}
+    result = {
+        "kind": "", "box": None, "conf": float("nan"), "n_people": n_people, "area_ratio": area_ratio, "face_key": None,
+        "person_box": tuple(person["box"]) if person is not None else None,
+    }
 
     if person is not None:
         face = match_face(faces, person, kp_thresh, people)
@@ -243,6 +251,13 @@ def choose_threshold(confs: Sequence[float], correct: Sequence[bool], target: fl
 def parse_bbox(value) -> Box:
     x1, y1, x2, y2 = (float(v) for v in (ast.literal_eval(value) if isinstance(value, str) else value))
     return x1, y1, x2, y2
+
+
+def format_box(box) -> str:
+    """Box → chuỗi "[x1, y1, x2, y2]" (đọc lại bằng parse_bbox); None → chuỗi rỗng."""
+    if box is None:
+        return ""
+    return "[" + ", ".join(f"{round(float(v), 2):g}" for v in box) + "]"
 
 
 # ---------------------------------------------------------------------------
@@ -323,11 +338,16 @@ class FaceDetectors:
 
 def crop_face(image_rgb, box: Box, margin: float = 0.2, size: int = 224):
     """Cắt vùng vuông quanh mặt (xem expand_and_clip) rồi resize về size×size."""
+    height, width = image_rgb.shape[:2]
+    return resize_region(image_rgb, expand_and_clip(box, margin, (width, height)), size)
+
+
+def resize_region(image_rgb, region: Tuple[int, int, int, int], size: int = 224):
+    """Cắt đúng vùng `region` = (x1, y1, x2, y2) (pixel nguyên, nằm trong ảnh) rồi resize về size×size."""
     import numpy as np
     from PIL import Image
 
-    height, width = image_rgb.shape[:2]
-    x1, y1, x2, y2 = expand_and_clip(box, margin, (width, height))
+    x1, y1, x2, y2 = region
     crop = Image.fromarray(image_rgb[y1:y2, x1:x2]).resize((size, size), Image.Resampling.BICUBIC)
     return np.asarray(crop, dtype=np.uint8)
 
@@ -378,10 +398,14 @@ def extract_split(
                 "row": int(row), "Folder": folder, "Filename": filename, "BBox": item["BBox"],
                 "face_index": -1, "kind": found["kind"], "conf": found["conf"], "short_side": float("nan"),
                 "n_people": found["n_people"], "area_ratio": found["area_ratio"], "face_shared": False,
+                "person_box": format_box(found["person_box"]), "face_box": "", "crop_box": "",
             }
             if found["box"] is not None:
                 box = found["box"]
-                buffer[count] = crop_face(image, box, margin, size)
+                region = expand_and_clip(box, margin, (image.shape[1], image.shape[0]))
+                buffer[count] = resize_region(image, region, size)
+                record["face_box"] = format_box(box)
+                record["crop_box"] = format_box(region)
                 record["face_index"] = count
                 record["short_side"] = float(min(box[2] - box[0], box[3] - box[1]))
                 key = (folder, filename) + found["face_key"]

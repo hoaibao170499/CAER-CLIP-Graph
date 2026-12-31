@@ -46,6 +46,8 @@ def make_fake_data(root: str, seed: int = 0):
             "face_index": face_index, "kind": np.where(has_face, "full", ""),
             "conf": np.where(has_face, 0.9, np.nan), "short_side": np.where(has_face, 40.0, np.nan),
             "n_people": 1, "area_ratio": 0.0, "face_shared": False,
+            "person_box": "[0, 0, 10, 10]", "face_box": np.where(has_face, "[2, 2, 8, 8]", ""),
+            "crop_box": np.where(has_face, "[1, 1, 9, 9]", ""),
         })[FACE_ROWS_COLUMNS]
         rows.to_csv(os.path.join(face_root, f"{split}_face_rows.csv"), index=False)
     return data_root, text_root, face_root

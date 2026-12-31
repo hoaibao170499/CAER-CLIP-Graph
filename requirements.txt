@@ -10,5 +10,6 @@ numpy
 pandas
 scikit-learn
 Pillow
+matplotlib  # emotic/face_viz.py (xem mẫu kèm mặt cắt)
 # emotic/face_extract.py (trích mặt): opencv-python-headless (Kaggle có sẵn cv2)
 # image_fusion = "face_residual" với face_encoder là model Hugging Face: transformers (Kaggle có sẵn)
