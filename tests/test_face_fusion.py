@@ -2,8 +2,10 @@
 
 Chạy: .venv\\Scripts\\python.exe tests/test_face_fusion.py   (hoặc pytest tests/test_face_fusion.py)
 """
+import gc
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pandas as pd
@@ -11,7 +13,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from emotic.data import SplitData, collate_emotic, select_valid_faces  # noqa: E402
+from emotic.data import EmoticDataset, SplitData, collate_emotic, load_data, select_valid_faces  # noqa: E402
 from emotic.metrics import paired_bootstrap_map, test_scikit_ap  # noqa: E402
 from emotic.model import BodyContextFusion, FaceResidualFusion, count_trainable  # noqa: E402
 
@@ -116,6 +118,31 @@ def test_paired_bootstrap():
     assert abs(out["mAP_b"] - ref) < 1e-9
     same = paired_bootstrap_map(noisy, noisy, labels, n_boot=50)
     assert same["diff"] == 0 and same["ci_low"] == 0 and same["ci_high"] == 0
+
+
+def test_load_data_uses_memmap():
+    """context/body phải mở bằng memmap (không nạp hết vào RAM) mà Dataset vẫn đọc được từng mẫu."""
+    rng = np.random.default_rng(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        for split in ("train", "val", "test"):
+            n = 3
+            np.save(os.path.join(tmp, f"{split}_context.npy"), rng.integers(0, 255, (n, 16, 16, 3), dtype=np.uint8))
+            np.save(os.path.join(tmp, f"{split}_body.npy"), rng.integers(0, 255, (n, 16, 16, 3), dtype=np.uint8))
+            np.save(os.path.join(tmp, f"{split}_cat.npy"), np.zeros((n, 26), dtype=np.float32))
+            pd.DataFrame({"Output": ["a person"] * n, "Filename": [f"{i}.jpg" for i in range(n)]}).to_csv(
+                os.path.join(tmp, f"{split}.csv"), index=False)
+        splits = load_data(tmp, tmp)
+        train = splits[0]
+        assert isinstance(train.context, np.memmap) and isinstance(train.body, np.memmap)
+        expected = np.load(os.path.join(tmp, "train_body.npy"))
+        assert np.array_equal(np.asarray(train.body), expected)
+
+        preprocess = lambda image: torch.from_numpy(np.array(image)).permute(2, 0, 1).float()
+        context, body, text, face, label = EmoticDataset(train, preprocess)[1]
+        assert context.shape == body.shape == (3, 16, 16) and face is None and label.shape == (26,)
+        assert torch.equal(body, torch.from_numpy(expected[1]).permute(2, 0, 1).float())
+        del train, splits, expected
+        gc.collect()  # Windows khoá file đang mmap: phải đóng trước khi xoá thư mục tạm
 
 
 if __name__ == "__main__":

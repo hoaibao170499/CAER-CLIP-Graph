@@ -4,6 +4,7 @@ Config được viết đầy đủ trong notebook (cell CONFIG của notebooks/
     from emotic.train import train_and_evaluate
     results = train_and_evaluate(CONFIG)
 """
+import gc
 import json
 import os
 from typing import Any, Dict
@@ -256,7 +257,7 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
     print(f"Test | loss={test_loss:.6f} mAP={test_map:.5f}")
     print(f"Saved class AP: {class_ap_path}")
 
-    return {
+    result = {
         "config": config,
         "history": history,
         "best_val_mAP": best_val_map,
@@ -267,3 +268,11 @@ def train_and_evaluate(config: Dict[str, Any]) -> Dict[str, Any]:
         "class_ap": class_ap_df,
         "metrics": metrics,
     }
+
+    # Giải phóng dữ liệu, model và CLIP ngay, không đợi gc tự chạy: cell 8 gọi hàm này nhiều lần liên tiếp,
+    # nếu vòng tham chiếu (model, DataLoader, tqdm) giữ lại lần trước thì RAM/GPU bị cộng dồn.
+    del model, optimizer, criterion, checkpoint, loaders, train_data, val_data, test_data, clip_model, face_encoder
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return result

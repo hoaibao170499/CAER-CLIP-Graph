@@ -120,9 +120,11 @@ def collate_emotic(batch):
 
 def _load_split(split: str, data_root: str, text_root: str, face_root: Optional[str], face_rule: Optional[dict]) -> SplitData:
     texts_df = pd.read_csv(os.path.join(text_root, f"{split}.csv"))
+    # context/body (~10 GB cả ba split) mở bằng memmap: chỉ đọc mẫu nào __getitem__ cần, không nạp hết vào RAM.
+    # Nạp hết từng làm Kaggle hết RAM khi cell 8 gọi train_and_evaluate nhiều lần liên tiếp.
     data = SplitData(
-        context=np.load(os.path.join(data_root, f"{split}_context.npy")),
-        body=np.load(os.path.join(data_root, f"{split}_body.npy")),
+        context=np.load(os.path.join(data_root, f"{split}_context.npy"), mmap_mode="r"),
+        body=np.load(os.path.join(data_root, f"{split}_body.npy"), mmap_mode="r"),
         labels=np.load(os.path.join(data_root, f"{split}_cat.npy")),
         texts=texts_df["Output"].fillna("").tolist(),
         filenames=texts_df["Filename"].astype(str).tolist() if "Filename" in texts_df.columns else None,
